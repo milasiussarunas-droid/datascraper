@@ -1,0 +1,5 @@
+# Truck document collection tool — optional dependencies
+# Install with: pip install -r requirements.txt
+
+# PDF text extraction (used by scripts/gather/extract_text.py)
+pypdf>=4.0.0

@@ -1,0 +1,19 @@
+# Data outputs (discovered index, raw docs, extracted text, candidates, review queue, import packs)
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+venv/
+.venv/
+.env
+.env.local
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
