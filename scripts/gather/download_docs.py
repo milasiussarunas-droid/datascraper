@@ -10,6 +10,7 @@ Skips already-downloaded files unless --force is used. Resumable.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import logging
 import time
@@ -20,6 +21,11 @@ from urllib.error import URLError, HTTPError
 
 from scripts.gather.config import DATA_ROOT, get_brand_by_slug, list_brands
 from scripts.gather.discover_docs import load_existing_index, save_index
+from scripts.gather.models import (
+    DOWNLOAD_STATUS_DOWNLOADED,
+    DOWNLOAD_STATUS_FAILED,
+    normalize_index_entry,
+)
 from scripts.gather.utils import ensure_dir, url_to_safe_path
 
 # ---------------------------------------------------------------------------
@@ -60,11 +66,31 @@ def _choose_extension(content_type: str | None, url: str) -> str:
     return ".html"
 
 
+# Gzip magic bytes: first two bytes of a gzip stream (RFC 1952)
+_GZIP_MAGIC = b"\x1f\x8b"
+
+
+def _maybe_decompress(body: bytes) -> bytes:
+    """
+    If body is gzip-compressed (magic bytes 1f 8b), decompress and return.
+    Otherwise return body unchanged. Deterministic; one-shot decompress only.
+    If decompression fails (e.g. truncated), return original body unchanged.
+    """
+    if len(body) >= 2 and body[:2] == _GZIP_MAGIC:
+        try:
+            return gzip.decompress(body)
+        except OSError as e:
+            LOG.debug("gzip decompress failed, using raw body: %s", e)
+            return body
+    return body
+
+
 def _fetch(url: str, user_agent: str, timeout: int = 60) -> tuple[bytes, str | None]:
-    """GET url; return (body, content_type)."""
+    """GET url; return (body, content_type). Body is decompressed if gzip-encoded."""
     req = Request(url, headers={"User-Agent": user_agent})
     with urlopen(req, timeout=timeout) as resp:
         body = resp.read()
+        body = _maybe_decompress(body)
         ct = resp.headers.get("Content-Type")
         return body, ct
 
@@ -85,12 +111,13 @@ def download_entry(
     url = entry.get("discovered_url") or entry.get("source_url")
     if not url:
         LOG.warning("Entry missing discovered_url/source_url, skipping")
-        entry["download_status"] = "failed"
+        entry["download_status"] = DOWNLOAD_STATUS_FAILED
         entry["download_error"] = "missing_url"
+        entry["downloaded_at"] = datetime.now(timezone.utc).isoformat()
         return False
 
     local_rel = entry.get("local_file_path")
-    if not force and entry.get("download_status") == "downloaded" and local_rel:
+    if not force and entry.get("download_status") == DOWNLOAD_STATUS_DOWNLOADED and local_rel:
         full = data_root / local_rel
         if full.exists():
             LOG.debug("Already downloaded: %s", url[:70])
@@ -101,9 +128,9 @@ def download_entry(
         body, content_type = _fetch(url, user_agent)
     except (URLError, HTTPError, OSError) as e:
         LOG.warning("Download failed %s: %s", url[:60], e)
-        entry["download_status"] = "failed"
+        entry["download_status"] = DOWNLOAD_STATUS_FAILED
         entry["download_error"] = str(e)[:200]
-        entry["last_downloaded_at"] = datetime.now(timezone.utc).isoformat()
+        entry["downloaded_at"] = datetime.now(timezone.utc).isoformat()
         return False
 
     ct = (content_type or "").split(";")[0].strip().lower() if content_type else None
@@ -115,10 +142,10 @@ def download_entry(
 
     rel_path = out_path.relative_to(data_root)
     entry["local_file_path"] = str(rel_path).replace("\\", "/")
-    entry["download_status"] = "downloaded"
+    entry["download_status"] = DOWNLOAD_STATUS_DOWNLOADED
     entry["content_type"] = ct or entry.get("content_type_guess", "application/octet-stream")
     entry["file_size"] = len(body)
-    entry["last_downloaded_at"] = datetime.now(timezone.utc).isoformat()
+    entry["downloaded_at"] = datetime.now(timezone.utc).isoformat()
     entry["checksum"] = _compute_checksum(body)
     if "download_error" in entry:
         del entry["download_error"]
@@ -141,6 +168,7 @@ def download_brand(
     raw_docs_base = data_root / RAW_DOCS_DIR / brand_slug
     ensure_dir(raw_docs_base)
     entries = load_existing_index(data_root, brand_slug)
+    entries = [normalize_index_entry(e) for e in entries]
     if not entries:
         LOG.info("No index entries for brand %s", brand_slug)
         return 0, 0
@@ -157,7 +185,7 @@ def download_brand(
                 skipped += 1
             continue
 
-        if not force and entry.get("download_status") == "downloaded" and entry.get("local_file_path"):
+        if not force and entry.get("download_status") == DOWNLOAD_STATUS_DOWNLOADED and entry.get("local_file_path"):
             full = data_root / entry["local_file_path"]
             if full.exists():
                 skipped += 1
@@ -167,7 +195,7 @@ def download_brand(
         if download_entry(entry, brand_slug, raw_docs_base, data_root, user_agent, force):
             downloaded += 1
         else:
-            if entry.get("download_status") == "downloaded":
+            if entry.get("download_status") == DOWNLOAD_STATUS_DOWNLOADED:
                 skipped += 1
 
     if not dry_run and entries:

@@ -14,7 +14,16 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from scripts.gather.brand_heuristics import get_diagnostic_doc_weight
 from scripts.gather.config import DATA_ROOT, get_brand_by_slug, list_brands
+from scripts.gather.discover_docs import load_existing_index, save_index
+from scripts.gather.models import (
+    IMPORT_PACK_STATUS_INCLUDED,
+    IMPORT_PACK_STATUS_NOT_INCLUDED,
+    IMPORT_PACK_STATUS_PENDING,
+    REVIEW_QUEUE_STATUS_CONTRIBUTED,
+    normalize_index_entry,
+)
 from scripts.gather.utils import ensure_dir
 
 # ---------------------------------------------------------------------------
@@ -36,6 +45,13 @@ def _relative_path(path: Path, base: Path) -> str:
         return str(path.relative_to(base))
     except ValueError:
         return path.name
+
+
+def _normalize_source(s: str | None) -> str:
+    """Normalize path/URL for matching."""
+    if not s:
+        return ""
+    return s.replace("\\", "/").strip()
 
 
 IMPORT_RECORD_FIELDS = (
@@ -73,12 +89,16 @@ def _canonical_fault_code(c: dict) -> str:
 
     if pattern == "spn_fmi" and spn is not None and fmi is not None:
         return f"{brand}:SPN{spn}-FMI{fmi}"
+    if pattern == "table_spn_fmi" and spn is not None and fmi is not None:
+        return f"{brand}:SPN{spn}-FMI{fmi}"
     if pattern == "spn_only" and spn is not None:
         return f"{brand}:SPN{spn}"
-    if pattern == "mid_pid_fmi" and mid is not None and pid is not None:
+    if pattern == "pid_fmi" and c.get("pid") is not None and c.get("fmi") is not None:
+        return f"{brand}:PID{c.get('pid')}-FMI{c.get('fmi')}"
+    if pattern in ("mid_pid_fmi", "mid_pid_fmi_table_row") and mid is not None and pid is not None:
         f = f"FMI{c.get('fmi')}" if c.get("fmi") else "FMI?"
         return f"{brand}:MID{mid}-PID{pid}-{f}"
-    if pattern == "obd" and raw:
+    if pattern in ("obd", "obd_table_row") and raw:
         return f"{brand}:{raw.upper()}"
     if raw is not None and str(raw).strip():
         return f"{brand}:{str(raw).strip()}"
@@ -98,9 +118,13 @@ def _display_code(c: dict) -> str:
 
     if pattern == "spn_fmi" and spn is not None and fmi is not None:
         return f"SPN {spn} FMI {fmi}"
+    if pattern == "table_spn_fmi" and spn is not None and fmi is not None:
+        return f"SPN {spn} FMI {fmi}"
     if pattern == "spn_only" and spn is not None:
         return f"SPN {spn}"
-    if pattern == "mid_pid_fmi":
+    if pattern == "pid_fmi" and c.get("pid") is not None and c.get("fmi") is not None:
+        return f"PID {c.get('pid')} FMI {c.get('fmi')}"
+    if pattern in ("mid_pid_fmi", "mid_pid_fmi_table_row"):
         parts = [f"MID {mid}", f"PID {pid}"]
         if c.get("fmi"):
             parts.append(f"FMI {c.get('fmi')}")
@@ -209,11 +233,53 @@ def build_pack_for_brand(
 
     records = [candidate_to_import_record(c) for c in approved]
     records = dedupe_records(records)
-    records.sort(key=lambda r: (r.get("canonical_fault_code") or ""))
+    # Build doc -> diagnostic weight from index so high-value diagnostic docs rank first
+    entries = load_existing_index(data_root, brand_slug)
+    doc_weight: dict[str, int] = {}
+    for e in entries:
+        w = get_diagnostic_doc_weight(brand_slug, e)
+        for key in ("local_file_path", "discovered_url", "source_url", "extracted_text_path"):
+            v = e.get(key)
+            if v and isinstance(v, str):
+                n = _normalize_source(v)
+                if n and (n not in doc_weight or w > doc_weight[n]):
+                    doc_weight[n] = w
+                stem = Path(n).stem if n else ""
+                if stem and (stem not in doc_weight or w > doc_weight[stem]):
+                    doc_weight[stem] = w
+    def _sort_key(r: dict) -> tuple:
+        src = _normalize_source((r.get("_provenance") or {}).get("source_document") or r.get("source_document_title") or "")
+        w = doc_weight.get(src, 0) or doc_weight.get(Path(src).stem if src else "", 0)
+        return (-w, r.get("canonical_fault_code") or "")
+    records.sort(key=_sort_key)
 
     if dry_run:
         LOG.info("  [dry-run] %s -> %d import records", brand_slug, len(records))
         return len(records)
+
+    # Update document index with import_pack_status (which docs contributed to pack)
+    source_docs_in_pack = set()
+    for c in approved:
+        src = _normalize_source(c.get("source_document"))
+        if src:
+            source_docs_in_pack.add(src)
+            stem = Path(src).stem
+            if stem:
+                source_docs_in_pack.add(stem)
+    entries = load_existing_index(data_root, brand_slug)
+    entries = [normalize_index_entry(e) for e in entries]
+    for e in entries:
+        key = _normalize_source(e.get("local_file_path") or e.get("discovered_url") or e.get("source_url"))
+        stem = Path(key).stem if key else ""
+        if key and (key in source_docs_in_pack or stem in source_docs_in_pack):
+            e["import_pack_status"] = IMPORT_PACK_STATUS_INCLUDED
+        elif e.get("review_queue_status") == REVIEW_QUEUE_STATUS_CONTRIBUTED:
+            e["import_pack_status"] = IMPORT_PACK_STATUS_NOT_INCLUDED
+        elif e.get("review_queue_status") is not None or e.get("candidate_count") is not None:
+            e["import_pack_status"] = IMPORT_PACK_STATUS_NOT_INCLUDED
+        else:
+            e["import_pack_status"] = IMPORT_PACK_STATUS_PENDING
+    save_index(data_root, brand_slug, entries)
 
     out_dir = data_root / IMPORT_PACKS_ROOT / brand_slug
     ensure_dir(out_dir)

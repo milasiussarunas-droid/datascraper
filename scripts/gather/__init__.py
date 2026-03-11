@@ -11,7 +11,14 @@ from scripts.gather.config import (
     list_brands,
     load_config,
 )
-from scripts.gather.models import BrandConfig, BrandId, CrawlRule, DocumentMetadata
+from scripts.gather.models import (
+    BrandConfig,
+    BrandId,
+    CrawlRule,
+    DocumentMetadata,
+    DOC_INDEX_ENTRY_KEYS,
+    normalize_index_entry,
+)
 
 __all__ = [
     "get_brand_by_slug",
@@ -22,4 +29,6 @@ __all__ = [
     "BrandId",
     "CrawlRule",
     "DocumentMetadata",
+    "DOC_INDEX_ENTRY_KEYS",
+    "normalize_index_entry",
 ]

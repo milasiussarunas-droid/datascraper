@@ -10,11 +10,13 @@ brand-agnostic.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 
 from scripts.gather.config import DATA_ROOT, get_brand_by_slug, list_brands
 from scripts.gather.discover_docs import load_existing_index, save_index
+from scripts.gather.models import normalize_index_entry
 from scripts.gather.utils import ensure_dir
 
 # ---------------------------------------------------------------------------
@@ -29,7 +31,11 @@ LOG = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 DOC_TYPE_DIAGNOSTIC_SOFTWARE = "diagnostic_software"
 DOC_TYPE_DTC_FAULT_CODES = "dtc_fault_codes"
+DOC_TYPE_RECALL = "recall"
 DOC_TYPE_SERVICE_BULLETIN = "service_bulletin"
+DOC_TYPE_ELECTRICAL_ECU_MANUAL = "electrical_ecu_manual"
+DOC_TYPE_WIRING_DIAGRAM = "wiring_diagram"
+DOC_TYPE_BODY_BUILDER_MANUAL = "body_builder_manual"
 DOC_TYPE_WIRING = "wiring"
 DOC_TYPE_BODY_BUILDER = "body_builder"
 DOC_TYPE_MANUAL = "manual"
@@ -38,7 +44,11 @@ DOC_TYPE_UNKNOWN = "unknown"
 DOC_TYPES = (
     DOC_TYPE_DIAGNOSTIC_SOFTWARE,
     DOC_TYPE_DTC_FAULT_CODES,
+    DOC_TYPE_RECALL,
     DOC_TYPE_SERVICE_BULLETIN,
+    DOC_TYPE_ELECTRICAL_ECU_MANUAL,
+    DOC_TYPE_WIRING_DIAGRAM,
+    DOC_TYPE_BODY_BUILDER_MANUAL,
     DOC_TYPE_WIRING,
     DOC_TYPE_BODY_BUILDER,
     DOC_TYPE_MANUAL,
@@ -83,6 +93,16 @@ HEURISTICS: list[tuple[str, tuple[str, ...]]] = [
             "diagnostic codes",
         ),
     ),
+    # NHTSA/ODI recall PDFs (URL or path contains odi/rcl/nhtsa)
+    (
+        DOC_TYPE_RECALL,
+        (
+            "nhtsa",
+            "odi",
+            "rcl",
+            "rcrit",
+        ),
+    ),
     (
         DOC_TYPE_SERVICE_BULLETIN,
         (
@@ -92,18 +112,47 @@ HEURISTICS: list[tuple[str, tuple[str, ...]]] = [
             "tsb",
             "technical bulletin",
             "technical service bulletin",
-            "recall",
             "campaign",
             "bulletins",
+        ),
+    ),
+    # Electrical/ECU-focused manuals (diagnostic weight boost)
+    (
+        DOC_TYPE_ELECTRICAL_ECU_MANUAL,
+        (
+            "section-3-electrical",
+            "section-3-electronic",
+            "electronic control unit",
+            "electrical-electronic-control",
+            "vecu",
+            "section 3",
+            "electrical/electronic",
+        ),
+    ),
+    (
+        DOC_TYPE_WIRING_DIAGRAM,
+        (
+            "wiring diagram",
+            "wiring-diagram",
+            "wiring diagrams",
+            "schematic",
+            "schematics",
+            "wire diagram",
+        ),
+    ),
+    (
+        DOC_TYPE_BODY_BUILDER_MANUAL,
+        (
+            "body builder manual",
+            "body-builder-manual",
+            "body builder book",
+            "body-builder-manuals",
         ),
     ),
     (
         DOC_TYPE_WIRING,
         (
             "wiring",
-            "wire diagram",
-            "wiring diagram",
-            "schematic",
             "electrical diagram",
             "connector",
             "pinout",
@@ -114,9 +163,7 @@ HEURISTICS: list[tuple[str, tuple[str, ...]]] = [
     (
         DOC_TYPE_BODY_BUILDER,
         (
-            "body builder",
             "bodybuilder",
-            "body builder book",
             "bbb",
             "upfitter",
             "upfitter guide",
@@ -254,6 +301,7 @@ def classify_entry(
     doc_type, reason = _classify_one(entry, search_text)
     entry["doc_type"] = doc_type
     entry["classification_reason"] = reason
+    entry["classified_at"] = datetime.now(timezone.utc).isoformat()
     return doc_type, reason
 
 
@@ -268,6 +316,7 @@ def classify_brand(
     Returns count per doc_type.
     """
     entries = load_existing_index(data_root, brand_slug)
+    entries = [normalize_index_entry(e) for e in entries]
     if not entries:
         return {}
 

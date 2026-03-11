@@ -69,9 +69,14 @@ BRAND_HEURISTICS: dict[str, BrandHeuristics] = {
         preferred_doc_categories=(
             "dtc_fault_codes",
             "diagnostic_software",
+            "electrical_ecu_manual",
             "service_bulletin",
+            "recall",
             "manual",
+            "wiring_diagram",
             "wiring",
+            "body_builder_manual",
+            "body_builder",
         ),
         likely_junk_patterns=(
             "/dealer",
@@ -282,3 +287,40 @@ def get_subsystem_display(brand_slug: str, keyword: str) -> Optional[str]:
 def preferred_doc_categories(brand_slug: str) -> tuple[str, ...]:
     """Return preferred document categories for the brand (order = preference)."""
     return get_brand_heuristics(brand_slug).preferred_doc_categories
+
+
+# Terms that boost diagnostic relevance when present in doc title/URL/filename (per brand)
+DIAGNOSTIC_BOOST_TERMS: dict[str, tuple[str, ...]] = {
+    "volvo": (
+        "electrical",
+        "electronic control unit",
+        "ecu",
+        "vecu",
+        "section 3",
+        "section-3",
+    ),
+}
+
+
+def get_diagnostic_doc_weight(brand_slug: str, entry: dict) -> int:
+    """
+    Return a non-negative weight for ranking docs by diagnostic value.
+    Higher = better for diagnostic queries. Use in retrieval/sort so that
+    electrical/ECU/section-3 docs rank above generic wiring/body-builder.
+    """
+    terms = DIAGNOSTIC_BOOST_TERMS.get((brand_slug or "").lower())
+    if not terms:
+        return 0
+    parts: list[str] = []
+    for key in ("title", "discovered_url", "source_url", "local_file_path"):
+        val = entry.get(key)
+        if val and isinstance(val, str):
+            parts.append(val.lower())
+    text = " ".join(parts)
+    if not text:
+        return 0
+    weight = 0
+    for term in terms:
+        if term in text:
+            weight += 10
+    return min(weight, 50)

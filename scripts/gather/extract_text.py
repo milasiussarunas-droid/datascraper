@@ -10,14 +10,26 @@ status. Modular for reuse by later stages.
 from __future__ import annotations
 
 import argparse
+import gzip
 import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import BinaryIO
 
+# Gzip magic bytes (RFC 1952); used to detect compressed PDFs saved on disk
+_GZIP_MAGIC = b"\x1f\x8b"
+
 from scripts.gather.config import DATA_ROOT, get_brand_by_slug, list_brands
 from scripts.gather.discover_docs import load_existing_index, save_index
+from scripts.gather.models import (
+    DOWNLOAD_STATUS_DOWNLOADED,
+    EXTRACTION_STATUS_EXTRACTED,
+    EXTRACTION_STATUS_FAILED,
+    EXTRACTION_STATUS_SKIPPED,
+    normalize_index_entry,
+)
 from scripts.gather.utils import ensure_dir
 
 # ---------------------------------------------------------------------------
@@ -48,16 +60,42 @@ class ExtractionResult:
 
 
 # ---------------------------------------------------------------------------
+# PDF input normalization (gzip fallback for already-saved compressed files)
+# ---------------------------------------------------------------------------
+def _pdf_bytes_from_source(source: Path | bytes | BinaryIO) -> bytes:
+    """
+    Read PDF bytes from path, bytes, or stream. If content starts with gzip
+    magic bytes, decompress once and return. Enables reading files that were
+    saved before the downloader decompressed them.
+    """
+    if isinstance(source, (bytes, bytearray)):
+        data = bytes(source)
+    elif hasattr(source, "read"):
+        data = source.read()
+        if not isinstance(data, bytes):
+            data = data.encode("latin-1") if data else b""
+    else:
+        data = Path(source).read_bytes()
+    if len(data) >= 2 and data[:2] == _GZIP_MAGIC:
+        try:
+            data = gzip.decompress(data)
+        except OSError as e:
+            LOG.debug("gzip decompress failed on PDF input: %s", e)
+    return data
+
+
+# ---------------------------------------------------------------------------
 # PDF extraction (requires pypdf)
 # ---------------------------------------------------------------------------
 def extract_text_from_pdf(source: Path | bytes | BinaryIO) -> ExtractionResult:
     """
     Extract plain text from a PDF file. Reusable by other modules.
 
-    Handles: normal PDFs, empty/scanned PDFs (returns empty text + no error),
-    encrypted/corrupt (returns error). Uses pypdf.
+    Handles: normal PDFs, gzip-wrapped PDFs (decompressed before parsing),
+    empty/scanned PDFs (returns empty text + no error), encrypted/corrupt (error). Uses pypdf.
     """
     try:
+        from io import BytesIO
         from pypdf import PdfReader
     except ImportError:
         return ExtractionResult(
@@ -67,13 +105,8 @@ def extract_text_from_pdf(source: Path | bytes | BinaryIO) -> ExtractionResult:
 
     reader = None
     try:
-        if isinstance(source, (bytes, bytearray)):
-            from io import BytesIO
-            reader = PdfReader(BytesIO(source))
-        elif hasattr(source, "read"):
-            reader = PdfReader(source)
-        else:
-            reader = PdfReader(str(source))
+        data = _pdf_bytes_from_source(source)
+        reader = PdfReader(BytesIO(data))
     except Exception as e:
         msg = str(e).strip()[:300]
         if "encrypted" in msg.lower() or "password" in msg.lower():
@@ -98,7 +131,7 @@ def extract_text_from_pdf(source: Path | bytes | BinaryIO) -> ExtractionResult:
             if t:
                 chunks.append(t)
         except Exception as e:
-            chunks.append(f"\n[Page {i + 1} extraction error: {str(e)[:100}]\n")
+            chunks.append(f"\n[Page {i + 1} extraction error: {str(e)[:100]}]\n")
 
     text = "\n\n".join(chunks) if chunks else ""
     text = _cleanup_text(text)
@@ -203,18 +236,18 @@ def extract_entry(
     """
     local_rel = entry.get("local_file_path")
     if not local_rel:
-        entry["extraction_status"] = "skipped"
+        entry["extraction_status"] = EXTRACTION_STATUS_SKIPPED
         entry["extraction_error"] = "no_local_file_path"
         return False
 
     src_path = data_root / local_rel
     if not src_path.exists():
-        entry["extraction_status"] = "failed"
+        entry["extraction_status"] = EXTRACTION_STATUS_FAILED
         entry["extraction_error"] = "file_not_found"
         return False
 
     out_path = _extracted_text_path(data_root, brand_slug, local_rel)
-    if not force and entry.get("extraction_status") == "extracted" and entry.get("extracted_text_path"):
+    if not force and entry.get("extraction_status") == EXTRACTION_STATUS_EXTRACTED and entry.get("extracted_text_path"):
         check_path = data_root / entry["extracted_text_path"]
         if check_path.exists():
             return True
@@ -228,7 +261,7 @@ def extract_entry(
         result = extract_text_from_html(src_path)
 
     if result.error and not result.text:
-        entry["extraction_status"] = "failed"
+        entry["extraction_status"] = EXTRACTION_STATUS_FAILED
         entry["extraction_error"] = result.error
         if "extracted_text_path" in entry:
             del entry["extracted_text_path"]
@@ -239,7 +272,8 @@ def extract_entry(
 
     rel_out = out_path.relative_to(data_root)
     entry["extracted_text_path"] = str(rel_out).replace("\\", "/")
-    entry["extraction_status"] = "extracted"
+    entry["extraction_status"] = EXTRACTION_STATUS_EXTRACTED
+    entry["extracted_at"] = datetime.now(timezone.utc).isoformat()
     if "extraction_error" in entry:
         del entry["extraction_error"]
     if result.page_count is not None:
@@ -258,6 +292,7 @@ def extract_brand(
     Returns (extracted_count, skipped_count, failed_count).
     """
     entries = load_existing_index(data_root, brand_slug)
+    entries = [normalize_index_entry(e) for e in entries]
     if not entries:
         return 0, 0, 0
 
@@ -266,7 +301,7 @@ def extract_brand(
     failed = 0
 
     for entry in entries:
-        if entry.get("download_status") != "downloaded":
+        if entry.get("download_status") != DOWNLOAD_STATUS_DOWNLOADED:
             skipped += 1
             continue
 

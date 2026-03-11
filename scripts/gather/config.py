@@ -60,12 +60,43 @@ BRANDS: dict[BrandId, BrandConfig] = {
         display_name="Volvo Trucks",
         slug="volvo",
         seed_urls=(
-            "https://www.volvotrucks.com/en-truck/",
-            "https://www.volvotrucks.com/en-truck/services-and-support/",
+            # Document hubs (Volvo Trucks USA – body builder / wiring)
+            "https://www.volvotrucks.us/parts-and-services/services/body-builder-support/",
+            "https://www.volvotrucks.us/parts-and-services/services/body-builder-support/wiring-diagrams/",
+            # Direct PDFs (body builder, wiring)
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/wiring-diagrams/volvo-23986311041w.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2025/new-vnl-wiring-schematics.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2025/vnr-electric-final.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/wiring-diagrams/dec-2020-p6605-22622040061w.pdf",
+            # Diagnostic/ECU-focused body builder sections (electrical, control units).
+            # section-3 and maint-1567837 (VECU5) improve rare-code coverage: P1B72, D13 OBD, Premium Tech Tool parameters.
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2025/section-2.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2025/section-3-electrical-electronic-control-unit.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2024/all-new-vnl-body-builder-manual/all-new-vnl-section-3.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2023/maint-1567837-volvo-section-3-vecu5-updates.pdf",
+            # NHTSA Volvo recall / service bulletin PDFs
+            "https://static.nhtsa.gov/odi/rcl/2024/RCRIT-24V396-7191.pdf",
+            "https://static.nhtsa.gov/odi/rcl/2023/RCRIT-23V511-4407.pdf",
+            # Targeted rare-code: 2024 section-2 (electrical/parameters), complements section-3
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2024/all-new-vnl-body-builder-manual/all-new-vnl-section-2.pdf",
+            # Targeted weak-query coverage: Section 9 PTO (electrical/connectors; helps intermittent electrical), NHTSA TSB (codes/troubleshooting), recall
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2025/section-9-power-take-off-pto.pdf",
+            "https://static.nhtsa.gov/odi/tsbs/2024/MC-11002824-0001.pdf",
+            "https://static.nhtsa.gov/odi/rcl/2025/RCRIT-25V214-6481.pdf",
+            # Genuinely new seeds (verified not in index): 2026 OEM electrical/PTO, NHTSA recall
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2026/volvo-section-3-electrical-wiring-and-connections-approved.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2026/volvo-section-9-pto-approved.pdf",
+            "https://static.nhtsa.gov/odi/rcl/2025/RCRIT-25V520-9341.pdf",
+            # Surgical exact-code/D13/SPN-FMI pass: 2026 Engine (D13, OBD), Transmission (MID/PID), Brake (SPN)
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2026/volvo-section-2-engine-approved.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2026/volvo-section-4-transmission-approved.pdf",
+            "https://www.volvotrucks.us/media/vtna/files/shared/body-builder/manuals/2026/volvo-section-5-brake-approved.pdf",
         ),
         allowed_domains=(
             "volvotrucks.com",
             "volvogroup.com",
+            "volvotrucks.us",
+            "nhtsa.gov",
         ),
         storage_folder=GATHER_ROOT / "volvo",
         crawl_rule=DEFAULT_CRAWL_RULE,
@@ -76,6 +107,7 @@ BRANDS: dict[BrandId, BrandConfig] = {
             "technical",
             "bulletins",
             "wiring",
+            "body",
             ".pdf",
         ),
         blocked_path_patterns=DEFAULT_BLOCKED_PATH_PATTERNS,
@@ -88,6 +120,8 @@ BRANDS: dict[BrandId, BrandConfig] = {
         seed_urls=(
             "https://www.freightliner.com/",
             "https://www.freightliner.com/trucks/",
+            "https://www.freightliner.com/support/",
+            "https://www.freightliner.com/support/owner-resources/",
         ),
         allowed_domains=(
             "freightliner.com",
@@ -113,6 +147,8 @@ BRANDS: dict[BrandId, BrandConfig] = {
         seed_urls=(
             "https://www.kenworth.com/",
             "https://www.kenworth.com/trucks/",
+            "https://www.kenworth.com/support/",
+            "https://www.kenworth.com/support/owner-resources/",
         ),
         allowed_domains=(
             "kenworth.com",
@@ -138,6 +174,8 @@ BRANDS: dict[BrandId, BrandConfig] = {
         seed_urls=(
             "https://www.peterbilt.com/",
             "https://www.peterbilt.com/trucks/",
+            "https://www.peterbilt.com/support/",
+            "https://www.peterbilt.com/support/owner-resources/",
         ),
         allowed_domains=(
             "peterbilt.com",
@@ -163,6 +201,8 @@ BRANDS: dict[BrandId, BrandConfig] = {
         seed_urls=(
             "https://www.internationaltrucks.com/",
             "https://www.internationaltrucks.com/trucks",
+            "https://www.internationaltrucks.com/support",
+            "https://www.internationaltrucks.com/owner-resources",
         ),
         allowed_domains=(
             "internationaltrucks.com",

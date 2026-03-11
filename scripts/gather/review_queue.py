@@ -13,7 +13,13 @@ import json
 from pathlib import Path
 
 from scripts.gather.config import DATA_ROOT, get_brand_by_slug, list_brands
-from scripts.gather.discover_docs import load_existing_index
+from scripts.gather.discover_docs import load_existing_index, save_index
+from scripts.gather.models import (
+    REVIEW_QUEUE_STATUS_CONTRIBUTED,
+    REVIEW_QUEUE_STATUS_NOT_CONTRIBUTED,
+    REVIEW_QUEUE_STATUS_PENDING,
+    normalize_index_entry,
+)
 from scripts.gather.utils import ensure_dir
 
 # ---------------------------------------------------------------------------
@@ -34,16 +40,27 @@ BUCKET_NEEDS_REVIEW = "needs_review"
 BUCKET_LIKELY_JUNK = "likely_junk"
 
 # Document types that strongly support diagnostic relevance (from classifier)
-TRUSTED_DOC_TYPES = frozenset({"dtc_fault_codes", "diagnostic_software", "service_bulletin"})
-WEAK_DOC_TYPES = frozenset({"manual", "wiring", "body_builder"})
+TRUSTED_DOC_TYPES = frozenset({
+    "dtc_fault_codes",
+    "diagnostic_software",
+    "service_bulletin",
+    "recall",
+    "electrical_ecu_manual",
+})
+WEAK_DOC_TYPES = frozenset({"manual", "wiring", "body_builder", "wiring_diagram", "body_builder_manual"})
 
 # Code patterns we treat as high-plausibility (from extract_candidates)
-CODE_PATTERNS_HIGH = frozenset({"spn_fmi", "mid_pid_fmi", "obd"})
+CODE_PATTERNS_HIGH = frozenset({
+    "spn_fmi", "mid_pid_fmi", "obd", "pid_fmi", "table_spn_fmi",
+    "obd_table_row", "mid_pid_fmi_table_row",
+})
 CODE_PATTERNS_MEDIUM = frozenset({"spn_only", "dtc_labeled"})
 CODE_PATTERNS_LOW = frozenset({"procedure", "subsystem_hint"})
 
 # Warnings that weaken plausibility
 WARNINGS_JUNK = frozenset({"subsystem_hint_only", "procedure_heuristic"})
+# Warnings that demote to needs_review (code present but context suggests false positive)
+WARNINGS_DEMOTE = frozenset({"possible_page_index_spn_fmi", "possible_diagram_reference"})
 
 
 def _normalize_source(s: str | None) -> str:
@@ -120,6 +137,50 @@ def _has_junk_warnings(candidate: dict) -> bool:
     return bool(WARNINGS_JUNK & set(warnings))
 
 
+def _has_demote_warnings(candidate: dict) -> bool:
+    """True if extraction_warnings suggest false positive (page-index or diagram ref)."""
+    warnings = candidate.get("extraction_warnings") or []
+    return bool(WARNINGS_DEMOTE & set(warnings))
+
+
+def _snippet_has_diagnostic_context(snippet: str) -> bool:
+    """True if snippet contains diagnostic/J1939 context (reduces wiring-TOC false positives)."""
+    if not snippet:
+        return False
+    s = snippet.upper()
+    return (
+        "SPN" in s and ("FMI" in s or "J1939" in s or "PGN" in s or "FAULT" in s or "PARAMETER" in s)
+        or "DTC" in s
+        or "FAULT CODE" in s
+        or "DIAGNOSTIC" in s
+    )
+
+
+def _snippet_looks_like_toc_or_index(snippet: str) -> bool:
+    """True if snippet looks like table-of-contents or index (section headers), not diagnostic content."""
+    if not snippet:
+        return False
+    s = snippet.upper()
+    return (
+        "DESCRIPTION" in s and "PAGE" in s
+        or "INDEX" in s and "NAME" in s
+        or "DIAGNOSTICS" in s and (" 1/3" in s or " 2/3" in s or "1/3 " in s or "2/3 " in s)
+    )
+
+
+def _snippet_has_strong_j1939_or_parameter(snippet: str) -> bool:
+    """True if snippet clearly references J1939/PGN/parameter list (allows SPN-only promotion from weak doc types)."""
+    if not snippet:
+        return False
+    s = snippet.upper()
+    return (
+        "J1939" in s
+        or "PGN" in s
+        or ("PARAMETER" in s and "SPN" in s)
+        or ("FAULT" in s and "SPN" in s)
+    )
+
+
 def _assign_bucket(candidate: dict, doc_type: str) -> tuple[str, list[str]]:
     """
     Assign candidate to one of likely_valid, needs_review, likely_junk.
@@ -132,7 +193,9 @@ def _assign_bucket(candidate: dict, doc_type: str) -> tuple[str, list[str]]:
     has_module = _has_module_plausible(candidate)
     has_title = _has_title(candidate)
     junk_warnings = _has_junk_warnings(candidate)
+    demote_warnings = _has_demote_warnings(candidate)
     pattern = candidate.get("pattern") or ""
+    snippet = candidate.get("page_or_context_snippet") or ""
 
     # --- likely_junk: clear low-value ---
     if junk_warnings and not has_code:
@@ -145,12 +208,36 @@ def _assign_bucket(candidate: dict, doc_type: str) -> tuple[str, list[str]]:
         reasons.append("procedure_or_hint_no_title")
         return BUCKET_LIKELY_JUNK, reasons
 
+    # --- demote: code present but page-index/diagram warning -> needs_review ---
+    if has_code and demote_warnings:
+        reasons.append("code_has_page_index_or_diagram_warning")
+        return BUCKET_NEEDS_REVIEW, reasons
+
     # --- likely_valid: strong code + context or trusted doc ---
     if conf == "high" and has_code and (has_title or has_module or doc_type in TRUSTED_DOC_TYPES):
         reasons.append("high_confidence_code_plus_context_or_trusted_doc")
         return BUCKET_LIKELY_VALID, reasons
+    # For wiring/body_builder/manual, require diagnostic context to avoid TOC/diagram false positives
     if conf == "high" and pattern in CODE_PATTERNS_HIGH and not junk_warnings:
+        if doc_type in WEAK_DOC_TYPES and not _snippet_has_diagnostic_context(snippet):
+            reasons.append("weak_doc_type_needs_diagnostic_context")
+            return BUCKET_NEEDS_REVIEW, reasons
         reasons.append("high_confidence_code_pattern_no_junk_warnings")
+        return BUCKET_LIKELY_VALID, reasons
+    # SPN-only with diagnostic context (e.g. J1939 parameter list) -> likely_valid; exclude TOC/index lines
+    if (
+        pattern == "spn_only"
+        and has_code
+        and _snippet_has_diagnostic_context(snippet)
+        and not _snippet_looks_like_toc_or_index(snippet)
+        and (
+            has_module
+            or has_title
+            or doc_type in TRUSTED_DOC_TYPES
+            or (doc_type in WEAK_DOC_TYPES and _snippet_has_strong_j1939_or_parameter(snippet))
+        )
+    ):
+        reasons.append("spn_only_with_diagnostic_context")
         return BUCKET_LIKELY_VALID, reasons
     if has_code and has_title and doc_type in TRUSTED_DOC_TYPES:
         reasons.append("code_and_title_from_trusted_doc")
@@ -229,6 +316,7 @@ def generate_queue_for_brand(
         return 0, 0, 0
 
     entries = load_existing_index(data_root, brand_slug)
+    entries = [normalize_index_entry(e) for e in entries]
     doc_type_by_source = _build_doc_type_map(entries)
 
     likely_valid, needs_review, likely_junk = run_review_rules(candidates, doc_type_by_source)
@@ -237,6 +325,29 @@ def generate_queue_for_brand(
         LOG.info("  [dry-run] likely_valid=%d needs_review=%d likely_junk=%d",
                  len(likely_valid), len(needs_review), len(likely_junk))
         return len(likely_valid), len(needs_review), len(likely_junk)
+
+    # Update document index with review_queue_status (which docs contributed candidates)
+    all_queued = likely_valid + needs_review + likely_junk
+    source_docs_in_queue = set()
+    for c in all_queued:
+        src = _normalize_source(c.get("source_document"))
+        if src:
+            source_docs_in_queue.add(src)
+            stem = Path(src).stem
+            if stem:
+                source_docs_in_queue.add(stem)
+    for e in entries:
+        key = _normalize_source(e.get("local_file_path") or e.get("discovered_url") or e.get("source_url"))
+        stem = Path(key).stem if key else ""
+        if key and (key in source_docs_in_queue or stem in source_docs_in_queue):
+            e["review_queue_status"] = REVIEW_QUEUE_STATUS_CONTRIBUTED
+        elif e.get("candidate_count") is not None and e.get("candidate_count") == 0:
+            e["review_queue_status"] = REVIEW_QUEUE_STATUS_NOT_CONTRIBUTED
+        elif e.get("extraction_status") == "extracted" or e.get("candidate_count") is not None:
+            e["review_queue_status"] = REVIEW_QUEUE_STATUS_NOT_CONTRIBUTED
+        else:
+            e["review_queue_status"] = REVIEW_QUEUE_STATUS_PENDING
+    save_index(data_root, brand_slug, entries)
 
     out_dir = data_root / REVIEW_QUEUE_ROOT / brand_slug
     ensure_dir(out_dir)

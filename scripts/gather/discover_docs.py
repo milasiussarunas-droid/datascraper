@@ -12,6 +12,7 @@ import argparse
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -20,7 +21,7 @@ from urllib.robotparser import RobotFileParser
 from urllib.error import URLError, HTTPError
 
 from scripts.gather.config import DATA_ROOT, load_config, get_brand_by_slug, list_brands
-from scripts.gather.models import BrandConfig, BrandId
+from scripts.gather.models import BrandConfig, BrandId, DOWNLOAD_STATUS_PENDING, normalize_index_entry
 from scripts.gather.utils import ensure_dir, normalize_domain
 
 # ---------------------------------------------------------------------------
@@ -283,8 +284,9 @@ def discover_brand(
     respect_robots = rule.respect_robots_txt
     max_depth = rule.max_depth
 
-    # Resumable: load existing index and visited set
+    # Resumable: load existing index and visited set (normalize so all entries have canonical keys)
     existing = load_existing_index(data_root, config.slug)
+    existing = [normalize_index_entry(e) for e in existing]
     by_url: dict[str, dict] = {e["discovered_url"]: e for e in existing}
     visited: set[str] = load_visited_state(data_root, config.slug)
 
@@ -344,14 +346,37 @@ def discover_brand(
 
         # PDF or other binary doc: index as document, do not parse
         if ct_lower == PDF_CONTENT_TYPE or _is_document_url(url):
+            seed_url = url if url in config.seed_urls else None
             entry = {
                 "brand": config.slug,
+                "source_domain": normalize_domain(url),
+                "seed_url": seed_url,
                 "source_url": url,
                 "discovered_url": url,
+                "download_status": DOWNLOAD_STATUS_PENDING,
+                "local_file_path": None,
+                "checksum": None,
+                "doc_type": None,
+                "classification_reason": None,
+                "extraction_status": None,
+                "extracted_text_path": None,
+                "candidate_count": None,
+                "review_queue_status": None,
+                "import_pack_status": None,
+                "discovered_at": datetime.now(timezone.utc).isoformat(),
+                "downloaded_at": None,
+                "classified_at": None,
+                "extracted_at": None,
                 "title": None,
+                "content_type": None,
                 "content_type_guess": _content_type_guess(url, content_type),
+                "file_size": None,
                 "discovered_from": url,
                 "status": "discovered",
+                "notes": None,
+                "download_error": None,
+                "extraction_error": None,
+                "extraction_page_count": None,
             }
             if url not in by_url:
                 by_url[url] = entry
@@ -367,14 +392,37 @@ def discover_brand(
             path = _url_path(url)
             preferred = any(p in path for p in config.preferred_document_patterns)
             if preferred or any(p in url.lower() for p in config.preferred_document_patterns):
+                seed_url = url if url in config.seed_urls else None
                 entry = {
                     "brand": config.slug,
+                    "source_domain": normalize_domain(url),
+                    "seed_url": seed_url,
                     "source_url": url,
                     "discovered_url": url,
+                    "download_status": DOWNLOAD_STATUS_PENDING,
+                    "local_file_path": None,
+                    "checksum": None,
+                    "doc_type": None,
+                    "classification_reason": None,
+                    "extraction_status": None,
+                    "extracted_text_path": None,
+                    "candidate_count": None,
+                    "review_queue_status": None,
+                    "import_pack_status": None,
+                    "discovered_at": datetime.now(timezone.utc).isoformat(),
+                    "downloaded_at": None,
+                    "classified_at": None,
+                    "extracted_at": None,
                     "title": title,
+                    "content_type": "text/html",
                     "content_type_guess": "text/html",
+                    "file_size": None,
                     "discovered_from": url,
                     "status": "discovered",
+                    "notes": None,
+                    "download_error": None,
+                    "extraction_error": None,
+                    "extraction_page_count": None,
                 }
                 if url not in by_url:
                     by_url[url] = entry
@@ -401,14 +449,37 @@ def discover_brand(
                 # If it's a document URL, also add to index immediately (we won't crawl it as HTML)
                 if _is_document_url(link):
                     if clean not in by_url:
+                        seed_url = url if url in config.seed_urls else None
                         entry = {
                             "brand": config.slug,
+                            "source_domain": normalize_domain(clean),
+                            "seed_url": seed_url,
                             "source_url": clean,
                             "discovered_url": clean,
+                            "download_status": DOWNLOAD_STATUS_PENDING,
+                            "local_file_path": None,
+                            "checksum": None,
+                            "doc_type": None,
+                            "classification_reason": None,
+                            "extraction_status": None,
+                            "extracted_text_path": None,
+                            "candidate_count": None,
+                            "review_queue_status": None,
+                            "import_pack_status": None,
+                            "discovered_at": datetime.now(timezone.utc).isoformat(),
+                            "downloaded_at": None,
+                            "classified_at": None,
+                            "extracted_at": None,
                             "title": None,
+                            "content_type": None,
                             "content_type_guess": _content_type_guess(clean, None),
+                            "file_size": None,
                             "discovered_from": url,
                             "status": "discovered",
+                            "notes": None,
+                            "download_error": None,
+                            "extraction_error": None,
+                            "extraction_page_count": None,
                         }
                         by_url[clean] = entry
                         new_docs.append(entry)

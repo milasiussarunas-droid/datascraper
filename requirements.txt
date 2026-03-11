@@ -3,3 +3,10 @@
 
 # PDF text extraction (used by scripts/gather/extract_text.py)
 pypdf>=4.0.0
+
+# Supabase client (used by scripts/gather/ingest_volvo_pack.py for Volvo KB ingestion)
+supabase>=2.0.0
+
+# Web search for discovery (scripts/gather/search_discovery.py).
+# Preferred: set SERPAPI_API_KEY for Google (no package). Fallback: install duckduckgo-search or ddgs.
+duckduckgo-search>=4.0.0
